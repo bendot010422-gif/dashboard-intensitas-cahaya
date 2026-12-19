@@ -1,0 +1,492 @@
+
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Monitoring Intensitas Cahaya</title>
+
+  <!-- MQTT dan Chart.js -->
+  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      font-family: Arial, sans-serif;
+    }
+
+    body {
+      background: #0f172a;
+      color: white;
+      padding: 18px;
+    }
+
+    .container {
+      max-width: 850px;
+      margin: auto;
+    }
+
+    header {
+      text-align: center;
+      padding: 25px 10px;
+    }
+
+    header h1 {
+      font-size: 23px;
+      margin-bottom: 8px;
+    }
+
+    header p {
+      color: #94a3b8;
+      font-size: 13px;
+    }
+
+    .connection {
+      background: #1e293b;
+      border-radius: 12px;
+      padding: 14px;
+      margin-bottom: 18px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .status {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+    }
+
+    .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #ef4444;
+    }
+
+    .online {
+      background: #22c55e;
+      box-shadow: 0 0 8px #22c55e;
+    }
+
+    .offline {
+      background: #ef4444;
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 13px;
+    }
+
+    .card {
+      background: #1e293b;
+      padding: 19px;
+      border-radius: 14px;
+      border: 1px solid #334155;
+    }
+
+    .card h3 {
+      color: #94a3b8;
+      font-size: 13px;
+      margin-bottom: 13px;
+      font-weight: normal;
+    }
+
+    .lux {
+      font-size: 37px;
+      font-weight: bold;
+      color: #facc15;
+    }
+
+    .unit {
+      font-size: 15px;
+      color: #94a3b8;
+    }
+
+    .value {
+      font-size: 17px;
+      font-weight: bold;
+      overflow-wrap: anywhere;
+    }
+
+    .chart-card {
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 14px;
+      padding: 18px;
+      margin-top: 16px;
+    }
+
+    .chart-card h3 {
+      font-size: 15px;
+      margin-bottom: 20px;
+    }
+
+    .chart-box {
+      position: relative;
+      height: 260px;
+      width: 100%;
+    }
+
+    .footer {
+      text-align: center;
+      color: #64748b;
+      font-size: 12px;
+      padding: 25px 5px;
+    }
+
+    @media (max-width: 480px) {
+      body {
+        padding: 12px;
+      }
+
+      header h1 {
+        font-size: 20px;
+      }
+
+      .grid {
+        gap: 9px;
+      }
+
+      .card {
+        padding: 14px;
+      }
+
+      .lux {
+        font-size: 29px;
+      }
+
+      .value {
+        font-size: 14px;
+      }
+
+      .chart-box {
+        height: 230px;
+      }
+    }
+  </style>
+</head>
+
+<body>
+
+<div class="container">
+
+  <header>
+    <h1>☀️ MONITORING INTENSITAS CAHAYA</h1>
+    <p>Sistem Monitoring IoT Berbasis ESP32 dan BH1750</p>
+  </header>
+
+  <!-- STATUS MQTT -->
+  <div class="connection">
+    <div class="status">
+      <span class="dot offline" id="statusDot"></span>
+      <span id="connectionStatus">Menghubungkan MQTT...</span>
+    </div>
+
+    <span style="font-size:12px;color:#94a3b8" id="lastUpdate">
+      Belum ada data
+    </span>
+  </div>
+
+  <!-- DATA SENSOR -->
+  <div class="grid">
+
+    <div class="card">
+      <h3>☀️ Intensitas Cahaya</h3>
+      <div class="lux">
+        <span id="luxValue">--</span>
+      </div>
+      <span class="unit">Lux</span>
+    </div>
+
+    <div class="card">
+      <h3>📡 Status Sensor</h3>
+      <div class="value" id="sensorStatus">
+        Menunggu data
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>📅 Tanggal Pengukuran</h3>
+      <div class="value" id="dateValue">--</div>
+    </div>
+
+    <div class="card">
+      <h3>🕒 Waktu Pengukuran</h3>
+      <div class="value" id="timeValue">--</div>
+    </div>
+
+  </div>
+
+  <!-- GRAFIK -->
+  <div class="chart-card">
+    <h3>📈 Grafik Perubahan Intensitas Cahaya</h3>
+
+    <div class="chart-box">
+      <canvas id="luxChart"></canvas>
+    </div>
+  </div>
+
+  <div class="footer">
+    Monitoring IoT ESP32 • BH1750 • EMQX Cloud
+    <br><br>
+    Dashboard Intensitas Cahaya
+  </div>
+
+</div>
+
+<script>
+
+// ======================================
+// KONFIGURASI MQTT EMQX CLOUD
+// ======================================
+
+const MQTT_HOST =
+  "s7218211.aka.eu-central-1.emqxsl.com";
+
+const MQTT_PORT = 8084;
+
+const MQTT_USERNAME = "USERNAME_READ_ONLY";
+const MQTT_PASSWORD = "PASSWORD_READ_ONLY";
+
+const MQTT_TOPIC = "falak/cahaya/data";
+
+// ======================================
+// ELEMENT HTML
+// ======================================
+
+const luxValue = document.getElementById("luxValue");
+const dateValue = document.getElementById("dateValue");
+const timeValue = document.getElementById("timeValue");
+const sensorStatus = document.getElementById("sensorStatus");
+
+const connectionStatus =
+  document.getElementById("connectionStatus");
+
+const statusDot = document.getElementById("statusDot");
+const lastUpdate = document.getElementById("lastUpdate");
+
+// ======================================
+// GRAFIK CHART.JS
+// ======================================
+
+const ctx = document.getElementById("luxChart");
+
+const luxChart = new Chart(ctx, {
+
+  type: "line",
+
+  data: {
+    labels: [],
+
+    datasets: [{
+      label: "Intensitas Cahaya (Lux)",
+      data: [],
+      borderColor: "#facc15",
+      backgroundColor: "rgba(250,204,21,0.12)",
+      borderWidth: 2,
+      fill: true,
+      tension: 0.3,
+      pointRadius: 3
+    }]
+  },
+
+  options: {
+    responsive: true,
+    maintainAspectRatio: false,
+
+    animation: false,
+
+    scales: {
+
+      x: {
+        ticks: {
+          color: "#94a3b8",
+          maxTicksLimit: 7
+        },
+        grid: {
+          color: "#334155"
+        }
+      },
+
+      y: {
+        beginAtZero: true,
+
+        ticks: {
+          color: "#94a3b8"
+        },
+
+        grid: {
+          color: "#334155"
+        },
+
+        title: {
+          display: true,
+          text: "Lux",
+          color: "#94a3b8"
+        }
+      }
+    },
+
+    plugins: {
+      legend: {
+        labels: {
+          color: "white"
+        }
+      }
+    }
+  }
+});
+
+// ======================================
+// KONEKSI MQTT
+// ======================================
+
+const client = mqtt.connect(
+  `wss://${MQTT_HOST}:${MQTT_PORT}/mqtt`,
+  {
+    username: MQTT_USERNAME,
+    password: MQTT_PASSWORD,
+
+    clientId:
+      "dashboard_falak_" +
+      Math.random().toString(16).substring(2, 10),
+
+    clean: true,
+    connectTimeout: 10000,
+    reconnectPeriod: 5000
+  }
+);
+
+// ======================================
+// KETIKA MQTT TERHUBUNG
+// ======================================
+
+client.on("connect", function () {
+
+  console.log("MQTT berhasil terhubung!");
+
+  connectionStatus.innerText = "MQTT Terhubung";
+
+  statusDot.className = "dot online";
+
+  client.subscribe(MQTT_TOPIC, { qos: 0 }, function(err) {
+
+    if (err) {
+      console.error("Subscribe gagal:", err);
+    } else {
+      console.log("Subscribe berhasil:", MQTT_TOPIC);
+    }
+
+  });
+
+});
+
+// ======================================
+// KETIKA MQTT TERPUTUS
+// ======================================
+
+client.on("offline", function () {
+
+  connectionStatus.innerText = "MQTT Offline";
+
+  statusDot.className = "dot offline";
+
+});
+
+client.on("error", function (error) {
+
+  console.error("MQTT Error:", error);
+
+  connectionStatus.innerText = "Koneksi bermasalah";
+
+  statusDot.className = "dot offline";
+
+});
+
+// ======================================
+// MENERIMA DATA SENSOR ESP32
+// ======================================
+
+client.on("message", function (topic, message) {
+
+  try {
+
+    const data = JSON.parse(message.toString());
+
+    console.log("Data sensor:", data);
+
+    if (typeof data.lux !== "number" ||
+        !Number.isFinite(data.lux)) {
+      console.warn("Nilai lux tidak valid");
+      return;
+    }
+
+    // TAMPILKAN LUX
+    luxValue.innerText = data.lux.toFixed(2);
+
+    // TANGGAL DAN WAKTU RTC
+    dateValue.innerText = data.tanggal || "--";
+    timeValue.innerText = data.waktu || "--";
+
+    sensorStatus.innerText =
+      data.status === "online" ? "ONLINE" : "Data diterima";
+
+    // WAKTU DATA DITERIMA DASHBOARD
+    lastUpdate.innerText =
+      "Diterima: " + new Date().toLocaleTimeString("id-ID");
+
+    // UPDATE GRAFIK
+    const label = data.waktu || new Date().toLocaleTimeString();
+
+    luxChart.data.labels.push(label);
+    luxChart.data.datasets[0].data.push(data.lux);
+
+    // BATASI 30 DATA TERAKHIR
+    if (luxChart.data.labels.length > 30) {
+
+      luxChart.data.labels.shift();
+      luxChart.data.datasets[0].data.shift();
+
+    }
+
+    luxChart.update();
+
+  } catch (error) {
+
+    console.error("Format data tidak valid:", error);
+
+  }
+
+});
+
+// ======================================
+// PERINGATAN KETIKA DATA TIDAK MASUK
+// ======================================
+
+let lastMessageTime = Date.now();
+
+client.on("message", function () {
+  lastMessageTime = Date.now();
+});
+
+setInterval(function () {
+
+  if (Date.now() - lastMessageTime > 15000) {
+
+    sensorStatus.innerText = "Menunggu data";
+
+  }
+
+}, 5000);
+
+</script>
+
+</body>
+</html>
